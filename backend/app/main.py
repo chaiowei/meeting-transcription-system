@@ -39,6 +39,18 @@ if FRONTEND_DIR.exists():
 # 單一使用者的輕量進度追蹤，用行程內記憶體即可，不需要額外的佇列/資料庫。
 TRANSCRIBE_JOBS: dict[str, dict] = {}
 
+# 單一步驟逾時保護：ffmpeg/Groq/Gemini若真的卡住(非報錯,是永遠不返回)，
+# 沒有這個保護狀態會永遠停在processing、使用者也看不出是卡住還是正常在跑。
+AUDIO_STEP_TIMEOUT_SECONDS = 900  # 15分鐘，涵蓋降噪/正規化/切段這類ffmpeg步驟
+API_CALL_TIMEOUT_SECONDS = 300  # 5分鐘，單次Groq轉錄或Gemini校正呼叫
+
+
+async def _run_with_timeout(func, *args, timeout: int, timeout_message: str):
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(func, *args), timeout=timeout)
+    except asyncio.TimeoutError:
+        raise TimeoutError(timeout_message) from None
+
 
 @app.post("/api/transcribe/start")
 async def transcribe_start(file: UploadFile = File(...), enhance: bool = Form(True)):
@@ -56,7 +68,15 @@ async def transcribe_start(file: UploadFile = File(...), enhance: bool = Form(Tr
     with open(raw_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
-    TRANSCRIBE_JOBS[meeting_id] = {"status": "processing", "stage": "已上傳，準備前處理", "current": 0, "total": 0}
+    now = time.time()
+    TRANSCRIBE_JOBS[meeting_id] = {
+        "status": "processing",
+        "stage": "已上傳，準備前處理",
+        "current": 0,
+        "total": 0,
+        "started_at": now,
+        "stage_started_at": now,
+    }
     asyncio.create_task(_run_transcription_job(meeting_id, work_dir, raw_path, safe_filename, enhance))
 
     return {"meeting_id": meeting_id}
@@ -67,19 +87,41 @@ async def transcribe_status(meeting_id: str):
     job = TRANSCRIBE_JOBS.get(meeting_id)
     if not job:
         raise HTTPException(status_code=404, detail="找不到這個轉錄工作")
-    return job
+
+    result = dict(job)
+    if job.get("status") == "processing":
+        now = time.time()
+        result["elapsed_seconds"] = int(now - job.get("started_at", now))
+        result["stage_elapsed_seconds"] = int(now - job.get("stage_started_at", now))
+    return result
+
+
+def _set_stage(job: dict, stage: str, **extra):
+    job.update(stage=stage, stage_started_at=time.time(), **extra)
 
 
 async def _run_transcription_job(meeting_id: str, work_dir: Path, raw_path: Path, safe_filename: str, enhance: bool):
     job = TRANSCRIBE_JOBS[meeting_id]
     try:
-        job.update(stage="語音強化中(降噪)" if enhance else "音量正規化中")
+        _set_stage(job, "語音強化中(降噪)" if enhance else "音量正規化中")
         enhanced_path = work_dir / "enhanced.wav"
-        await asyncio.to_thread(enhance_audio, raw_path, enhanced_path, enhance)
+        try:
+            await asyncio.to_thread(enhance_audio, raw_path, enhanced_path, enhance, AUDIO_STEP_TIMEOUT_SECONDS)
+        except RuntimeError as exc:
+            if "已終止該行程" in str(exc):
+                raise RuntimeError(f"{exc}（免費方案CPU很弱，長檔案建議改用本機伺服器處理）") from None
+            raise
 
-        job.update(stage="切割音檔中")
+        _set_stage(job, "切割音檔中")
         chunks_dir = work_dir / "chunks"
-        chunk_paths = await asyncio.to_thread(split_audio, enhanced_path, chunks_dir, MAX_CHUNK_SECONDS)
+        try:
+            chunk_paths = await asyncio.to_thread(
+                split_audio, enhanced_path, chunks_dir, MAX_CHUNK_SECONDS, AUDIO_STEP_TIMEOUT_SECONDS
+            )
+        except RuntimeError as exc:
+            if "已終止該行程" in str(exc):
+                raise RuntimeError(f"{exc}（免費方案CPU很弱，長檔案建議改用本機伺服器處理）") from None
+            raise
         job.update(total=len(chunk_paths))
 
         stt = GroqSttAdapter(api_key=GROQ_API_KEY)
@@ -90,11 +132,19 @@ async def _run_transcription_job(meeting_id: str, work_dir: Path, raw_path: Path
         time_offset = 0.0
 
         for idx, chunk_path in enumerate(chunk_paths):
-            job.update(stage=f"轉錄中 第{idx + 1}/{len(chunk_paths)}段", current=idx)
-            raw_segments = await asyncio.to_thread(stt.transcribe, chunk_path, context)
+            _set_stage(job, f"轉錄中 第{idx + 1}/{len(chunk_paths)}段", current=idx)
+            raw_segments = await _run_with_timeout(
+                stt.transcribe, chunk_path, context,
+                timeout=API_CALL_TIMEOUT_SECONDS,
+                timeout_message=f"第{idx + 1}段語音辨識超過{API_CALL_TIMEOUT_SECONDS // 60}分鐘沒有回應，可能是Groq服務異常或網路問題",
+            )
 
-            job.update(stage=f"校正中 第{idx + 1}/{len(chunk_paths)}段")
-            corrected = await asyncio.to_thread(llm.correct_segments, raw_segments, context)
+            _set_stage(job, f"校正中 第{idx + 1}/{len(chunk_paths)}段")
+            corrected = await _run_with_timeout(
+                llm.correct_segments, raw_segments, context,
+                timeout=API_CALL_TIMEOUT_SECONDS,
+                timeout_message=f"第{idx + 1}段文字校正超過{API_CALL_TIMEOUT_SECONDS // 60}分鐘沒有回應，可能是Gemini服務異常或網路問題",
+            )
 
             for seg in corrected:
                 all_segments.append({
@@ -109,7 +159,7 @@ async def _run_transcription_job(meeting_id: str, work_dir: Path, raw_path: Path
             time_offset += MAX_CHUNK_SECONDS
             job.update(current=idx + 1)
 
-        job.update(stage="建立 Notion 會議摘要紀錄中")
+        _set_stage(job, "建立 Notion 會議摘要紀錄中")
         meeting_name = f"{Path(safe_filename).stem} ({date.today().isoformat()})"
         meeting_notion_page_id = await asyncio.to_thread(
             create_meeting_archive, meeting_name, date.today().isoformat(), STT_ENGINE_LABEL

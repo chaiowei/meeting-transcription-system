@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 
-def enhance_audio(input_path: Path, output_path: Path, denoise: bool = True) -> Path:
+def enhance_audio(input_path: Path, output_path: Path, denoise: bool = True, timeout: int | None = None) -> Path:
     """音量正規化 + (可選)降噪,輸出 16kHz 單聲道 wav,適合送 STT"""
     filters = ["loudnorm"]
     if denoise:
@@ -26,13 +26,16 @@ def enhance_audio(input_path: Path, output_path: Path, denoise: bool = True) -> 
         "-c:a", "pcm_s16le",
         str(output_path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ffmpeg 前處理超過{timeout}秒未完成，已終止該行程") from None
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg 前處理失敗: {result.stderr[-2000:]}")
     return output_path
 
 
-def split_audio(input_path: Path, output_dir: Path, chunk_seconds: int) -> list[Path]:
+def split_audio(input_path: Path, output_dir: Path, chunk_seconds: int, timeout: int | None = None) -> list[Path]:
     """將長音檔切成固定長度片段(供長檔案自動切段用),回傳依序排列的片段路徑"""
     output_dir.mkdir(parents=True, exist_ok=True)
     pattern = output_dir / "chunk_%04d.wav"
@@ -47,7 +50,10 @@ def split_audio(input_path: Path, output_dir: Path, chunk_seconds: int) -> list[
         "-c:a", "pcm_s16le",
         str(pattern),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ffmpeg 切段超過{timeout}秒未完成，已終止該行程") from None
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg 切段失敗: {result.stderr[-2000:]}")
 

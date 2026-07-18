@@ -164,7 +164,7 @@
             const job = await res.json();
 
             if (job.status === 'processing') {
-              updateProgress(job.stage, job.current, job.total);
+              updateProgress(job.stage, job.current, job.total, job.stage_elapsed_seconds);
               return;
             }
 
@@ -210,16 +210,26 @@
       setStatus(stage);
     }
 
-    function updateProgress(stage, current, total) {
+    function updateProgress(stage, current, total, stageElapsedSeconds) {
       progressTrack.classList.add('visible');
+      const elapsedText = formatElapsed(stageElapsedSeconds);
       if (total > 0) {
         progressFill.classList.remove('indeterminate');
         progressFill.style.width = `${Math.round((current / total) * 100)}%`;
-        setStatus(`${stage}（${current}/${total}）`);
+        setStatus(`${stage}（${current}/${total}）${elapsedText}`);
       } else {
         progressFill.classList.add('indeterminate');
-        setStatus(stage);
+        setStatus(`${stage}${elapsedText}`);
       }
+    }
+
+    function formatElapsed(seconds) {
+      if (!Number.isFinite(seconds)) return '';
+      const m = Math.floor(seconds / 60);
+      const s = seconds % 60;
+      const text = m > 0 ? `${m}分${s}秒` : `${s}秒`;
+      const warn = seconds >= 300 ? '　⚠️這個階段已經跑比較久，若擔心可重新整理頁面重試' : '';
+      return `　·　已執行 ${text}${warn}`;
     }
 
     function hideProgress() {
