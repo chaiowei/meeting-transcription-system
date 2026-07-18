@@ -8,6 +8,7 @@ import re
 from google import genai
 
 from app.services.corrections_store import format_corrections_for_prompt, load_corrections
+from app.services.retry_utils import call_with_retry
 from app.services.terminology import format_terminology_for_prompt, load_terminology
 
 DEFAULT_MODEL = "gemini-2.5-flash"
@@ -73,7 +74,7 @@ class LlmCorrectionService:
             prev_context=prev_context or "(無)",
             raw_text=raw_text,
         )
-        response = self.client.models.generate_content(model=self.model, contents=prompt)
+        response = call_with_retry(self.client.models.generate_content, model=self.model, contents=prompt)
         return (response.text or raw_text).strip()
 
     def correct_batch(self, texts: list[str], prev_context: str = "") -> list[str]:
@@ -91,7 +92,7 @@ class LlmCorrectionService:
             prev_context=prev_context or "(無)",
             numbered_segments=numbered,
         )
-        response = self.client.models.generate_content(model=self.model, contents=prompt)
+        response = call_with_retry(self.client.models.generate_content, model=self.model, contents=prompt)
         response_text = response.text or ""
 
         parsed = dict(re.findall(r"\[\[(\d+)\]\]\s*(.*?)(?=\[\[\d+\]\]|\Z)", response_text, re.DOTALL))
@@ -128,5 +129,5 @@ class LlmCorrectionService:
 
     def translate(self, text: str, target_language: str) -> str:
         prompt = TRANSLATE_PROMPT_TEMPLATE.format(target_language=target_language, text=text)
-        response = self.client.models.generate_content(model=self.model, contents=prompt)
+        response = call_with_retry(self.client.models.generate_content, model=self.model, contents=prompt)
         return (response.text or "").strip()
