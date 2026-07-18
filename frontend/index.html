@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>會議轉錄系統</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #1d232a;
+      --muted: #667085;
+      --line: #d8dee8;
+      --accent: #2563eb;
+      --danger: #b42318;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif;
+      line-height: 1.5;
+    }
+    main { width: min(1040px, calc(100% - 32px)); margin: 28px auto 56px; }
+    header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: 0; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
+    .upload-grid { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: end; }
+    label { display: block; color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+    input[type="file"] { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: #fff; font: inherit; }
+    .options { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; color: var(--muted); font-size: 14px; }
+    .checkbox { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+    button { border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: #fff; padding: 10px 14px; min-height: 42px; font: inherit; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--accent); }
+    button.small { min-height: 34px; padding: 6px 10px; font-size: 13px; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    #status { min-height: 24px; margin: 14px 0; color: var(--muted); font-size: 14px; }
+    #status.error { color: var(--danger); }
+    .progress-track { display: none; height: 8px; border-radius: 4px; background: #e6e9ef; overflow: hidden; margin-top: 8px; }
+    .progress-track.visible { display: block; }
+    .progress-fill { height: 100%; background: var(--accent); border-radius: 4px; transition: width .3s ease; }
+    .progress-fill.indeterminate { width: 30% !important; animation: indeterminate 1.1s ease-in-out infinite; }
+    @keyframes indeterminate { 0% { margin-left: 0%; } 50% { margin-left: 70%; } 100% { margin-left: 0%; } }
+    .toolbar { display: none; justify-content: space-between; align-items: center; gap: 12px; margin: 18px 0 10px; }
+    .toolbar.visible { display: flex; }
+    .meeting-id { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .segment { display: grid; grid-template-columns: 120px 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
+    .segment:first-child { border-top: 0; }
+    .time { color: var(--muted); font-size: 13px; padding-top: 8px; }
+    textarea { width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: inherit; background: #fff; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+    @media (max-width: 720px) {
+      header, .upload-grid, .segment { display: block; }
+      .upload-grid button { width: 100%; margin-top: 12px; }
+      .time { margin-bottom: 6px; }
+      .toolbar { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>多語言會議轉錄系統</h1>
+        <p class="subtitle">Phase 1 MVP：上傳音檔、轉錄、校正、累積術語與修正範例。</p>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="upload-grid">
+        <div>
+          <label for="file-input">會議錄音檔</label>
+          <input type="file" id="file-input" accept=".mp3,.m4a,.wav,.flac,.aac,.ogg">
+        </div>
+        <button id="upload-button" type="button">開始轉錄</button>
+      </div>
+      <div class="options">
+        <label class="checkbox"><input type="checkbox" id="enhance-toggle" checked> 語音強化</label>
+        <label class="checkbox"><input type="checkbox" id="show-raw-toggle"> 顯示原始辨識</label>
+      </div>
+    </section>
+
+    <div id="status"></div>
+    <div id="progress-track" class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+
+    <div id="toolbar" class="toolbar">
+      <div id="meeting-id" class="meeting-id"></div>
+      <div class="actions">
+        <button id="finalize-button" class="secondary small" type="button">一鍵會後整理</button>
+        <button id="download-button" class="secondary small" type="button">下載 Markdown</button>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div id="transcript" class="empty">尚未產生逐字稿</div>
+    </section>
+  </main>
+
+  <script>
+    let currentMeetingId = null;
+    let currentMeetingNotionPageId = null;
+    let currentSegments = [];
+
+    const fileInput = document.getElementById('file-input');
+    const uploadButton = document.getElementById('upload-button');
+    const downloadButton = document.getElementById('download-button');
+    const finalizeButton = document.getElementById('finalize-button');
+    const statusEl = document.getElementById('status');
+    const transcriptEl = document.getElementById('transcript');
+    const toolbarEl = document.getElementById('toolbar');
+    const meetingIdEl = document.getElementById('meeting-id');
+    const showRawToggle = document.getElementById('show-raw-toggle');
+    const progressTrack = document.getElementById('progress-track');
+    const progressFill = document.getElementById('progress-fill');
+    let pollTimer = null;
+
+    uploadButton.addEventListener('click', uploadFile);
+    downloadButton.addEventListener('click', downloadMarkdown);
+    finalizeButton.addEventListener('click', finalizeMeeting);
+    showRawToggle.addEventListener('change', () => renderSegments(currentSegments));
+
+    async function uploadFile() {
+      if (!fileInput.files.length) {
+        setStatus('請先選擇一個音檔。', true);
+        return;
+      }
+
+      uploadButton.disabled = true;
+      transcriptEl.className = 'empty';
+      transcriptEl.textContent = '轉錄中，長檔可能需要幾分鐘...';
+      toolbarEl.classList.remove('visible');
+      showProgress('上傳中...');
+
+      const formData = new FormData();
+      formData.append('file', fileInput.files[0]);
+      formData.append('enhance', document.getElementById('enhance-toggle').checked ? 'true' : 'false');
+
+      try {
+        const res = await fetch('/api/transcribe/start', { method: 'POST', body: formData });
+        if (!res.ok) throw new Error(await readError(res));
+
+        const { meeting_id } = await res.json();
+        await pollTranscribeStatus(meeting_id);
+      } catch (err) {
+        currentSegments = [];
+        transcriptEl.className = 'empty';
+        transcriptEl.textContent = '轉錄失敗';
+        hideProgress();
+        setStatus(err.message || String(err), true);
+        uploadButton.disabled = false;
+      }
+    }
+
+    function pollTranscribeStatus(meetingId) {
+      return new Promise((resolve, reject) => {
+        pollTimer = setInterval(async () => {
+          try {
+            const res = await fetch(`/api/transcribe/${meetingId}/status`);
+            if (!res.ok) throw new Error(await readError(res));
+            const job = await res.json();
+
+            if (job.status === 'processing') {
+              updateProgress(job.stage, job.current, job.total);
+              return;
+            }
+
+            clearInterval(pollTimer);
+            pollTimer = null;
+            hideProgress();
+            uploadButton.disabled = false;
+
+            if (job.status === 'error') {
+              transcriptEl.className = 'empty';
+              transcriptEl.textContent = '轉錄失敗';
+              setStatus(job.message || '轉錄失敗', true);
+              reject(new Error(job.message || '轉錄失敗'));
+              return;
+            }
+
+            currentMeetingId = job.meeting_id;
+            currentMeetingNotionPageId = job.meeting_notion_page_id || null;
+            currentSegments = job.segments || [];
+            setStatus(`完成，共 ${currentSegments.length} 段。`);
+            meetingIdEl.textContent = `meeting_id: ${currentMeetingId}`;
+            toolbarEl.classList.add('visible');
+            renderSegments(currentSegments);
+            resolve();
+          } catch (err) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+            hideProgress();
+            uploadButton.disabled = false;
+            transcriptEl.className = 'empty';
+            transcriptEl.textContent = '轉錄失敗';
+            setStatus(err.message || String(err), true);
+            reject(err);
+          }
+        }, 1500);
+      });
+    }
+
+    function showProgress(stage) {
+      progressTrack.classList.add('visible');
+      progressFill.classList.add('indeterminate');
+      progressFill.style.width = '';
+      setStatus(stage);
+    }
+
+    function updateProgress(stage, current, total) {
+      progressTrack.classList.add('visible');
+      if (total > 0) {
+        progressFill.classList.remove('indeterminate');
+        progressFill.style.width = `${Math.round((current / total) * 100)}%`;
+        setStatus(`${stage}（${current}/${total}）`);
+      } else {
+        progressFill.classList.add('indeterminate');
+        setStatus(stage);
+      }
+    }
+
+    function hideProgress() {
+      progressTrack.classList.remove('visible');
+      progressFill.classList.remove('indeterminate');
+      progressFill.style.width = '0%';
+    }
+
+    function renderSegments(segments) {
+      transcriptEl.innerHTML = '';
+      transcriptEl.className = '';
+
+      if (!segments.length) {
+        transcriptEl.className = 'empty';
+        transcriptEl.textContent = '尚未產生逐字稿';
+        return;
+      }
+
+      const showRaw = showRawToggle.checked;
+      segments.forEach((seg, idx) => {
+        const div = document.createElement('div');
+        div.className = 'segment';
+
+        const time = document.createElement('div');
+        time.className = 'time';
+        time.textContent = `${formatTime(seg.start)} - ${formatTime(seg.end)}`;
+
+        const body = document.createElement('div');
+        const textarea = document.createElement('textarea');
+        textarea.id = `seg-${idx}`;
+        textarea.value = seg.text || '';
+        textarea.addEventListener('input', () => { currentSegments[idx].text = textarea.value; });
+        body.appendChild(textarea);
+
+        if (showRaw && seg.raw_text && seg.raw_text !== seg.text) {
+          const raw = document.createElement('div');
+          raw.className = 'subtitle';
+          raw.textContent = `原始辨識：${seg.raw_text}`;
+          body.appendChild(raw);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+
+        const correctionBtn = document.createElement('button');
+        correctionBtn.className = 'secondary small';
+        correctionBtn.type = 'button';
+        correctionBtn.textContent = '存修正';
+        correctionBtn.addEventListener('click', () => saveCorrection(idx));
+
+        const termBtn = document.createElement('button');
+        termBtn.className = 'secondary small';
+        termBtn.type = 'button';
+        termBtn.textContent = '加入術語';
+        termBtn.addEventListener('click', () => addToTerminology(idx));
+
+        actions.append(correctionBtn, termBtn);
+        body.appendChild(actions);
+        div.append(time, body);
+        transcriptEl.appendChild(div);
+      });
+    }
+
+    async function saveCorrection(idx) {
+      const seg = currentSegments[idx];
+      const textarea = document.getElementById(`seg-${idx}`);
+      const newText = textarea.value.trim();
+      const oldText = (seg.raw_text || seg.text || '').trim();
+
+      if (!newText || newText === oldText) {
+        setStatus('這段沒有可儲存的修正。');
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append('wrong_text', oldText);
+      formData.append('correct_text', newText);
+      formData.append('language', 'mixed');
+      formData.append('meeting_id', currentMeetingId || '');
+      formData.append('timestamp_range', `${seg.start}-${seg.end}`);
+      formData.append('meeting_notion_page_id', currentMeetingNotionPageId || '');
+
+      await postForm('/api/correction', formData);
+      seg.text = newText;
+      setStatus('修正已存入本地範例。');
+    }
+
+    async function addToTerminology(idx) {
+      const textarea = document.getElementById(`seg-${idx}`);
+      const term = prompt('要加入術語表的詞：', textarea.value.trim());
+      if (!term) return;
+
+      const language = prompt('語言（例如 zh / en / th / tw / mixed）：', 'mixed') || 'mixed';
+      const category = prompt('分類（例如 公司 / 工程 / 人名 / 產品）：', '') || '';
+
+      const formData = new FormData();
+      formData.append('term', term.trim());
+      formData.append('language', language.trim());
+      formData.append('category', category.trim());
+      formData.append('note', '');
+
+      await postForm('/api/terminology', formData);
+      setStatus('術語已存入本地術語表。');
+    }
+
+    async function finalizeMeeting() {
+      if (!currentSegments.length) return;
+
+      if (!currentMeetingNotionPageId) {
+        setStatus('這場會議沒有對應的 Notion 會議摘要頁面(可能是轉錄當下 Notion 連線失敗)，無法執行會後整理。', true);
+        return;
+      }
+
+      const fullText = currentSegments.map(seg => seg.text || '').join('\n');
+
+      finalizeButton.disabled = true;
+      setStatus('正在產生潤飾全文/摘要/待辦事項，並寫回 Notion...');
+
+      try {
+        const formData = new FormData();
+        formData.append('meeting_notion_page_id', currentMeetingNotionPageId);
+        formData.append('full_text', fullText);
+        formData.append('meeting_id', currentMeetingId || '');
+        await postForm('/api/finalize', formData);
+        setStatus('會後整理完成，已寫入 Notion 會議摘要(潤飾全文/重點摘要/待辦事項，狀態已更新為「已整理」)。');
+      } catch (err) {
+        setStatus(err.message || String(err), true);
+      } finally {
+        finalizeButton.disabled = false;
+      }
+    }
+
+    function downloadMarkdown() {
+      if (!currentSegments.length) return;
+
+      const lines = [
+        '# 會議逐字稿',
+        '',
+        `meeting_id: ${currentMeetingId || ''}`,
+        '',
+        ...currentSegments.flatMap(seg => [
+          `## ${formatTime(seg.start)} - ${formatTime(seg.end)}`,
+          '',
+          seg.text || '',
+          ''
+        ])
+      ];
+
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentMeetingId || 'transcript'}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function postForm(url, formData) {
+      const res = await fetch(url, { method: 'POST', body: formData });
+      if (!res.ok) throw new Error(await readError(res));
+      return res.json();
+    }
+
+    async function readError(res) {
+      const text = await res.text();
+      try {
+        const data = JSON.parse(text);
+        return data.detail || text;
+      } catch {
+        return text;
+      }
+    }
+
+    function setStatus(message, isError = false) {
+      statusEl.textContent = message;
+      statusEl.classList.toggle('error', isError);
+    }
+
+    function formatTime(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0));
+      const minutes = Math.floor(total / 60);
+      const secs = String(total % 60).padStart(2, '0');
+      return `${minutes}:${secs}`;
+    }
+  </script>
+</body>
+</html>

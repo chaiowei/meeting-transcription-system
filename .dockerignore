@@ -1,0 +1,11 @@
+**/venv/
+**/__pycache__/
+**/*.pyc
+backend/.env
+backend/data/*.json
+backend/uploads/
+frontend/.git
+phase0_engine_test/
+.git
+.gitignore
+*.md

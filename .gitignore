@@ -1,0 +1,14 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# 敏感資料，不進版控
+backend/.env
+backend/data/*.json
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# 作業系統
+.DS_Store
+Thumbs.db
