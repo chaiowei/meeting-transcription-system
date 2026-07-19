@@ -29,3 +29,6 @@ CORRECTIONS_FILE = DATA_DIR / "corrections_log.json"
 
 # Keep chunks comfortably under Groq's upload limit and small enough for retrying.
 MAX_CHUNK_SECONDS = int(os.environ.get("MAX_CHUNK_SECONDS", 5 * 60))
+
+# Render 會自動設定 RENDER=true，用來讓逾時錯誤訊息針對雲端/本機給不同建議。
+IS_RENDER = os.environ.get("RENDER", "") == "true"

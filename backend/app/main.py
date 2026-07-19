@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.adapters.stt_groq import GroqSttAdapter
-from app.config import GEMINI_API_KEY, GROQ_API_KEY, MAX_CHUNK_SECONDS, UPLOAD_DIR
+from app.config import GEMINI_API_KEY, GROQ_API_KEY, IS_RENDER, MAX_CHUNK_SECONDS, UPLOAD_DIR
 from app.services.audio_preprocess import enhance_audio, split_audio
 from app.services.corrections_store import save_correction
 from app.services.google_drive_store import upload_audio, upload_transcript
@@ -41,8 +41,10 @@ TRANSCRIBE_JOBS: dict[str, dict] = {}
 
 # 單一步驟逾時保護：ffmpeg/Groq/Gemini若真的卡住(非報錯,是永遠不返回)，
 # 沒有這個保護狀態會永遠停在processing、使用者也看不出是卡住還是正常在跑。
-AUDIO_STEP_TIMEOUT_SECONDS = 900  # 15分鐘，涵蓋降噪/正規化/切段這類ffmpeg步驟
-API_CALL_TIMEOUT_SECONDS = 300  # 5分鐘，單次Groq轉錄或Gemini校正呼叫
+# 30分鐘：實測過本機處理2小時14分的真實會議錄音，前處理花了16分鐘(上次同類型
+# 檔案只要9.4分鐘，處理時間本身就有變動)，15分鐘門檻太緊會誤殺正常在跑的長檔案。
+AUDIO_STEP_TIMEOUT_SECONDS = 1800
+API_CALL_TIMEOUT_SECONDS = 300  # 5分鐘，單次Groq轉錄或Gemini校正呼叫（重試邏輯見retry_utils）
 
 
 async def _run_with_timeout(func, *args, timeout: int, timeout_message: str):
@@ -103,13 +105,15 @@ def _set_stage(job: dict, stage: str, **extra):
 async def _run_transcription_job(meeting_id: str, work_dir: Path, raw_path: Path, safe_filename: str, enhance: bool):
     job = TRANSCRIBE_JOBS[meeting_id]
     try:
+        timeout_hint = "（Render免費方案CPU很弱，長檔案建議改用本機伺服器處理）" if IS_RENDER else "（可能是檔案太長或本機資源不足，可考慮重跑一次）"
+
         _set_stage(job, "語音強化中(降噪)" if enhance else "音量正規化中")
         enhanced_path = work_dir / "enhanced.wav"
         try:
             await asyncio.to_thread(enhance_audio, raw_path, enhanced_path, enhance, AUDIO_STEP_TIMEOUT_SECONDS)
         except RuntimeError as exc:
             if "已終止該行程" in str(exc):
-                raise RuntimeError(f"{exc}（免費方案CPU很弱，長檔案建議改用本機伺服器處理）") from None
+                raise RuntimeError(f"{exc}{timeout_hint}") from None
             raise
 
         _set_stage(job, "切割音檔中")
@@ -120,7 +124,7 @@ async def _run_transcription_job(meeting_id: str, work_dir: Path, raw_path: Path
             )
         except RuntimeError as exc:
             if "已終止該行程" in str(exc):
-                raise RuntimeError(f"{exc}（免費方案CPU很弱，長檔案建議改用本機伺服器處理）") from None
+                raise RuntimeError(f"{exc}{timeout_hint}") from None
             raise
         job.update(total=len(chunk_paths))
 
