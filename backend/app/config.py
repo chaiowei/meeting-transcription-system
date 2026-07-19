@@ -27,8 +27,11 @@ GDRIVE_FOLDER_ID = os.environ.get("GDRIVE_FOLDER_ID", "")
 TERMINOLOGY_FILE = DATA_DIR / "terminology.json"
 CORRECTIONS_FILE = DATA_DIR / "corrections_log.json"
 
-# Keep chunks comfortably under Groq's upload limit and small enough for retrying.
-MAX_CHUNK_SECONDS = int(os.environ.get("MAX_CHUNK_SECONDS", 5 * 60))
+# Groq 免費方案單檔上限25MB；輸出是16kHz單聲道16bit PCM WAV，約1.875MB/分鐘，
+# 10分鐘約18.75MB，在安全範圍內。原本5分鐘一段切太細(2小時14分的錄音要切27段)，
+# 段數越多、依序處理的次數越多、累積的網路來回時間越長；改成10分鐘大約可以砍半
+# 段數。單段失敗有retry_utils的自動重試保護，不用再靠切更細來降低單次失敗的損失。
+MAX_CHUNK_SECONDS = int(os.environ.get("MAX_CHUNK_SECONDS", 10 * 60))
 
 # Render 會自動設定 RENDER=true，用來讓逾時錯誤訊息針對雲端/本機給不同建議。
 IS_RENDER = os.environ.get("RENDER", "") == "true"
