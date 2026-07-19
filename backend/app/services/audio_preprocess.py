@@ -10,6 +10,11 @@ SenseVoice 測試經驗)。改採 ffmpeg 內建 filter(loudnorm 正規化 + afft
 import subprocess
 from pathlib import Path
 
+# encoding="utf-8" 顯式指定：不用 text=True，因為那會用系統預設編碼(Windows
+# 中文系統是cp950)解碼ffmpeg輸出，遇到中文檔名等UTF-8內容會在subprocess內部
+# 的讀取執行緒丟UnicodeDecodeError，導致communicate()卡住直到timeout介入，
+# 表面上看起來像是「處理很慢/卡住」，實際上是編碼錯誤悶著頭沒有真正在跑。
+
 
 def enhance_audio(input_path: Path, output_path: Path, denoise: bool = True, timeout: int | None = None) -> Path:
     """音量正規化 + (可選)降噪,輸出 16kHz 單聲道 wav,適合送 STT"""
@@ -27,7 +32,10 @@ def enhance_audio(input_path: Path, output_path: Path, denoise: bool = True, tim
         str(output_path),
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            cmd, capture_output=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"ffmpeg 前處理超過{timeout}秒未完成，已終止該行程") from None
     if result.returncode != 0:
@@ -51,7 +59,10 @@ def split_audio(input_path: Path, output_dir: Path, chunk_seconds: int, timeout:
         str(pattern),
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            cmd, capture_output=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"ffmpeg 切段超過{timeout}秒未完成，已終止該行程") from None
     if result.returncode != 0:
